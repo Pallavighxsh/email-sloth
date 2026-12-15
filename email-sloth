@@ -1,0 +1,200 @@
+const CONFIG = {
+  SHEET_NAME: "Sheet1",
+  BATCH_SIZE: 50,
+
+  // Must exactly match the subject of your existing Gmail template draft
+  TEMPLATE_SUBJECT: "Save More on PHI Learning's Bestselling E-books",
+
+  EMAIL_HEADER: "Email",
+  INSTITUTE_HEADER: "Institute name",
+  STATUS_HEADER: "Email Status"
+};
+
+
+// MAIN FUNCTION
+function sendNext50Emails() {
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(CONFIG.SHEET_NAME);
+
+  if (!sheet) {
+    throw new Error("Sheet not found: " + CONFIG.SHEET_NAME);
+  }
+
+  // 1. Find the existing Gmail draft template
+  const drafts = GmailApp.getDrafts();
+  let templateDraft = null;
+
+  for (let i = 0; i < drafts.length; i++) {
+    const message = drafts[i].getMessage();
+
+    if (message.getSubject().trim() === CONFIG.TEMPLATE_SUBJECT) {
+      templateDraft = drafts[i];
+      break;
+    }
+  }
+
+  if (!templateDraft) {
+    throw new Error(
+      "Template draft not found. Check the exact subject:\n" +
+      CONFIG.TEMPLATE_SUBJECT
+    );
+  }
+
+  const templateMessage = templateDraft.getMessage();
+
+  // 2. Extract template content
+  const subject = templateMessage.getSubject();
+  const htmlBody = templateMessage.getBody();
+  const plainBody = templateMessage.getPlainBody();
+
+  // 3. Extract attachments from the existing Gmail draft
+  const attachments = templateMessage.getAttachments({
+    includeInlineImages: false,
+    includeAttachments: true
+  });
+
+  Logger.log("Attachments found: " + attachments.length);
+
+  for (let i = 0; i < attachments.length; i++) {
+    Logger.log(
+      "Attachment " + (i + 1) + ": " +
+      attachments[i].getName() +
+      " | Size: " + attachments[i].getSize() + " bytes"
+    );
+  }
+
+  // 4. Read spreadsheet data
+  const data = sheet.getDataRange().getValues();
+
+  if (data.length < 2) {
+    Logger.log("No contacts found.");
+    return;
+  }
+
+  const headers = data[0].map(function(header) {
+    return String(header).trim();
+  });
+
+  const emailCol = headers.indexOf(CONFIG.EMAIL_HEADER);
+  const instituteCol = headers.indexOf(CONFIG.INSTITUTE_HEADER);
+
+  if (emailCol === -1 || instituteCol === -1) {
+    throw new Error("Missing required columns: Email and Institute name.");
+  }
+
+  // 5. Create Email Status column if missing
+  let statusCol = headers.indexOf(CONFIG.STATUS_HEADER);
+
+  if (statusCol === -1) {
+    statusCol = headers.length;
+    sheet.getRange(1, statusCol + 1).setValue(CONFIG.STATUS_HEADER);
+    SpreadsheetApp.flush();
+  }
+
+  let sentCount = 0;
+  let skippedCount = 0;
+  let errorCount = 0;
+
+  // 6. Process the next eligible contact(s)
+  for (let rowIndex = 1; rowIndex < data.length; rowIndex++) {
+
+    if (sentCount >= CONFIG.BATCH_SIZE) {
+      break;
+    }
+
+    const row = data[rowIndex];
+
+    const email = String(row[emailCol] || "").trim();
+    const institute = String(row[instituteCol] || "").trim();
+
+    const status = statusCol < row.length
+      ? String(row[statusCol] || "").trim()
+      : "";
+
+    // Skip rows already sent
+    if (status === "Sent") {
+      skippedCount++;
+      continue;
+    }
+
+    // Validate email address
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      sheet.getRange(rowIndex + 1, statusCol + 1)
+        .setValue("Invalid email");
+      skippedCount++;
+      continue;
+    }
+
+    try {
+
+      // 7. Personalize the email
+      const personalizedHtml = htmlBody.replace(
+        /\{\{Institute\}\}/gi,
+        institute
+      );
+
+      const personalizedPlain = plainBody.replace(
+        /\{\{Institute\}\}/gi,
+        institute
+      );
+
+      // 8. Send email with original draft attachments
+      GmailApp.sendEmail(
+        email,
+        subject,
+        personalizedPlain,
+        {
+          htmlBody: personalizedHtml,
+          attachments: attachments
+        }
+      );
+
+      // 9. Mark as sent after successful sending
+      sheet.getRange(rowIndex + 1, statusCol + 1)
+        .setValue("Sent");
+
+      SpreadsheetApp.flush();
+
+      sentCount++;
+
+      Logger.log("Successfully sent to: " + email);
+
+      // 10. Randomized pause of 1, 2, or 3 seconds between successful sends
+      if (sentCount < CONFIG.BATCH_SIZE) {
+        const delaySeconds = Math.floor(Math.random() * 3) + 1;
+
+        Utilities.sleep(delaySeconds * 1000);
+
+        Logger.log("Paused for " + delaySeconds + " seconds.");
+      }
+
+    } catch (error) {
+
+      // Record sending error
+      sheet.getRange(rowIndex + 1, statusCol + 1)
+        .setValue("Error: " + error.message);
+
+      errorCount++;
+
+      Logger.log(
+        "Error sending to " + email + ": " + error.message
+      );
+    }
+  }
+
+  // 11. Summary
+  Logger.log("========== BATCH COMPLETE ==========");
+  Logger.log("Emails sent: " + sentCount);
+  Logger.log("Skipped: " + skippedCount);
+  Logger.log("Errors: " + errorCount);
+}
+
+
+// 12. Add custom menu to Google Sheets
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("PHI Email Outreach")
+    .addItem("Send next email", "sendNext50Emails")
+    .addToUi();
+}
